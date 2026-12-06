@@ -2,7 +2,8 @@
 # OSP Control Script
 DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null 2>&1 && pwd )"
 OSPLOG="/var/log/osp/installer.log"
-VERSION=$(<version)
+VERSION=$(<"$DIR/version")
+source "$DIR/setup/installer-runtime.sh"
 
 NGINX_BUILD_VERSION="1.22.1"
 NGINX_RTMP_VERSION="1.2.11"
@@ -56,7 +57,7 @@ update_and_install_safely(){
 
   if [ $updateRunCount -le 0 ]; then
     echo "INFO: apt-get update has not run yet for this instance of the install script. Running now..."
-    sudo apt-get update
+    sudo apt-get update || osp_die "apt-get update failed"
     echo "INFO: unattended-upgrades has not yet run for this instance of the install script. Running now..."
     sudo unattended-upgrade --debug
     updateRunCount=1
@@ -68,7 +69,7 @@ update_and_install_safely(){
       echo "Dpkg is available."
       if [ -n "$packages" ]; then
         echo "Continuing with install of the following packages: $packages"
-        sudo apt-get install -y $packages
+        sudo apt-get install -y $packages || osp_die "Package installation failed"
       else
         echo "Continuing with install process..."
       fi
@@ -87,6 +88,7 @@ update_and_install_safely(){
     else
       echo "ERROR: This error was generated without any packages to install."
     fi
+    osp_die "Dpkg locked for extended duration"
   fi
 }
 
@@ -233,7 +235,8 @@ install_prereq() {
     update_and_install_safely wget build-essential libpcre3 libpcre3-dev libssl-dev unzip libpq-dev curl git >> $OSPLOG 2>&1
     # Setup Python
     echo 50 | dialog --title "Installing Prereqs" --gauge "Installing Python3 Requirements - Debian Based" 10 70 0
-    update_and_install_safely python3 python3-pip python3-venv uwsgi-plugin-python3 python3-dev python3-setuptools >> $OSPLOG 2>&1
+    update_and_install_safely ca-certificates zlib1g-dev libbz2-dev libreadline-dev libsqlite3-dev libffi-dev liblzma-dev libncurses-dev xz-utils tk-dev >> "$OSPLOG" 2>&1
+    install_osp_python >> "$OSPLOG" 2>&1
 }
 
 install_ffmpeg() {
@@ -283,52 +286,8 @@ install_mysql(){
 
 install_nginx_core() {
   install_prereq
-  # Build Nginx with RTMP module
-  echo 10 | dialog --title "Installing Nginx-Core" --gauge "Downloading Nginx Source" 10 70 0
-  if cd /tmp
-  then
-          echo 5 | dialog --title "Installing Nginx-Core" --gauge "Downloading Nginx Source" 10 70 0
-          sudo wget -q "http://nginx.org/download/nginx-$NGINX_BUILD_VERSION.tar.gz" >> $OSPLOG 2>&1
-          echo 15 | dialog --title "Installing Nginx-Core" --gauge "Downloading Required Modules" 10 70 0
-          #sudo wget -q "https://github.com/arut/nginx-rtmp-module/archive/v$NGINX_RTMP_VERSION.zip" >> $OSPLOG 2>&1
-          sudo wget -q "https://github.com/winshining/nginx-http-flv-module/archive/refs/tags/v$NGINX_RTMP_VERSION.tar.gz" >> $OSPLOG 2>&1
-          echo 20 | dialog --title "Installing Nginx-Core" --gauge "Downloading Required Modules" 10 70 0
-          sudo wget -q "http://www.zlib.net/zlib-$NGINX_ZLIB_VERSION.tar.gz" >> $OSPLOG 2>&1
-          echo 25 | dialog --title "Installing Nginx-Core" --gauge "Downloading Required Modules" 10 70 0
-          sudo wget -q "https://bitbucket.org/nginx-goodies/nginx-sticky-module-ng/get/master.tar.gz" >> $OSPLOG 2>&1
-          echo 30 | dialog --title "Installing Nginx-Core" --gauge "Decompressing Nginx Source and Modules" 10 70 0
-          sudo tar xfz nginx-$NGINX_BUILD_VERSION.tar.gz >> $OSPLOG 2>&1
-          #sudo unzip -qq -o v$NGINX_RTMP_VERSION.zip >> $OSPLOG 2>&1
-          sudo tar xfz v$NGINX_RTMP_VERSION.tar.gz >> $OSPLOG 2>&1
-          sudo tar xfz zlib-$NGINX_ZLIB_VERSION.tar.gz >> $OSPLOG 2>&1
-          sudo tar xfz master.tar.gz >> $OSPLOG 2>&1
-
-          # Apply Any Precompile Nginx-RTMP Patches
-          echo 31 | dialog --title "Installing Nginx-Core" --gauge "Applying Precompile Patches" 10 70 0
-          if cd nginx-http-flv-module-$NGINX_RTMP_VERSION
-          then
-          #  sudo cp $DIR/installs/nginx-core/patches/mr-1158/1158.patch /tmp/nginx-http-flv-module-$NGINX_RTMP_VERSION/1158.patch >> $OSPLOG 2>&1
-          #  sudo patch -s -p 1 < 1158.patch
-            cd ..
-          else
-              echo "Unable to Access Nginx-RTMP Module Source"
-              exit 1
-          fi
-
-          echo 35 | dialog --title "Installing Nginx-Core" --gauge "Building Nginx from Source" 10 70 0
-          if cd nginx-$NGINX_BUILD_VERSION
-          then
-                  ./configure --with-http_ssl_module --with-http_v2_module --with-http_auth_request_module --with-http_stub_status_module --add-module=../nginx-http-flv-module-$NGINX_RTMP_VERSION --add-module=../nginx-goodies-nginx-sticky-module-ng-08a395c66e42 --with-zlib=../zlib-$NGINX_ZLIB_VERSION --with-cc-opt="-Wimplicit-fallthrough=0" >> $OSPLOG 2>&1
-                  echo 50 | dialog --title "Installing Nginx-Core" --gauge "Installing Nginx" 10 70 0
-                  sudo make install >> $OSPLOG 2>&1
-          else
-                  echo "Unable to Build Nginx! Aborting."
-                  exit 1
-          fi
-  else
-          echo "Unable to Download Nginx due to missing /tmp! Aborting."
-          exit 1
-  fi
+  echo 10 | dialog --title "Installing Nginx-Core" --gauge "Downloading and Building Nginx" 10 70 0
+  build_osp_nginx >> "$OSPLOG" 2>&1 || osp_die "Nginx build failed"
 
   # Grab Configuration
   echo 65 | dialog --title "Installing Nginx-Core" --gauge "Copying Nginx Config Files" 10 70 0
@@ -378,12 +337,7 @@ install_nginx_core() {
 }
 
 install_osp_rtmp_venv() {
-  cd /opt/osp-rtmp
-  sudo python3 -m venv venv >> $OSPLOG 2>&1
-  source venv/bin/activate >> $OSPLOG 2>&1
-  pip3 uninstall -r $DIR/installs/osp-rtmp/setup/remove_requirements.txt -y >> $OSPLOG 2>&1
-  pip3 install -r $DIR/installs/osp-rtmp/setup/requirements.txt >> $OSPLOG 2>&1
-  deactivate
+  install_osp_requirements "/opt/osp-rtmp/venv" "$DIR/installs/osp-rtmp/setup/requirements.txt" "$DIR/installs/osp-rtmp/setup/remove_requirements.txt" >> "$OSPLOG" 2>&1
 }
 
 install_osp_rtmp() {
@@ -428,11 +382,7 @@ install_redis() {
 }
 
 install_osp_proxy_venv() {
-  cd /opt/osp-proxy
-  sudo python3 -m venv venv >> $OSPLOG 2>&1
-  source venv/bin/activate >> $OSPLOG 2>&1
-  pip3 install -r $DIR/installs/osp-proxy/setup/requirements.txt >> $OSPLOG 2>&1
-  deactivate
+  install_osp_requirements "/opt/osp-proxy/venv" "$DIR/installs/osp-proxy/setup/requirements.txt" >> "$OSPLOG" 2>&1
 }
 
 install_osp_proxy() {
@@ -538,8 +488,8 @@ install_osp_edge () {
 }
 
 install_ejabberd_venv() {
-  sudo python3 -m venv /opt/ejabberd/venv >> $OSPLOG 2>&1
-  /opt/ejabberd/venv/bin/pip3 install requests >> $OSPLOG 2>&1
+  prepare_osp_venv /opt/ejabberd/venv >> "$OSPLOG" 2>&1
+  /opt/ejabberd/venv/bin/python -m pip install requests >> "$OSPLOG" 2>&1 || osp_die "Could not install ejabberd Python dependencies"
 }
 
 install_ejabberd() {
@@ -596,12 +546,7 @@ generate_ejabberd_admin() {
 }
 
 install_osp_venv() {
-  cd /opt/osp
-  sudo python3 -m venv venv >> $OSPLOG 2>&1
-  source venv/bin/activate >> $OSPLOG 2>&1
-  pip3 uninstall -r $DIR/setup/remove_requirements.txt -y >> $OSPLOG 2>&1
-  pip3 install -r $DIR/setup/requirements.txt >> $OSPLOG 2>&1
-  deactivate
+  install_osp_requirements "/opt/osp/venv" "$DIR/setup/requirements.txt" "$DIR/setup/remove_requirements.txt" >> "$OSPLOG" 2>&1
 }
 
 install_osp() {

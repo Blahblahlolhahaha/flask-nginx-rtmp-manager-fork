@@ -58,6 +58,8 @@ OSP was designed a self-hosted alternative to services like Twitch.tv, Ustream.t
 
 Installation Instructions may be found at the [OSP Wiki Page](https://open-streaming-platform.readthedocs.io/)
 
+For the pyenv-managed Python runtime, Nginx source fixes, and repairing a failed installation, see [Installer notes](setup/INSTALLER.md).
+
 Docker
 ----
 Docker Images can be found at the following locations:
