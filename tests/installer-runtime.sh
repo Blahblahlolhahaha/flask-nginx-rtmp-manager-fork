@@ -1,5 +1,5 @@
 #!/bin/bash
-# Non-root regression checks; no nettest_root, package installation, or system changes.
+# Non-root regression checks; no network, package installation, or system changes.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 source "$ROOT/setup/installer-runtime.sh"
@@ -11,6 +11,32 @@ NGINX_BUILD_VERSION=1.22.1
 NGINX_RTMP_VERSION=1.2.11
 NGINX_ZLIB_VERSION=1.3.1
 
+# Reproduce the fork's constants, including its redundant fallback block.
+mkdir "$test_root/sticky"
+printf '%s\n' '#define MD5_CBLOCK  64' '#define MD5_LBLOCK  (MD5_CBLOCK/4)' \
+  '#define MD5_DIGEST_LENGTH 16' '#define SHA_CBLOCK 64' '#define SHA_DIGEST_LENGTH 20' \
+  '#ifndef SHA_DIGEST_LENGTH' '#define SHA_CBLOCK 64' '#define SHA_DIGEST_LENGTH 20' '#endif' \
+  > "$test_root/sticky/ngx_http_sticky_misc.c"
+cp "$test_root/sticky/ngx_http_sticky_misc.c" "$test_root/original-constants.c"
+patch_osp_sticky_module "$test_root/sticky"
+# -Werror remains enabled. Test with existing header-style definitions and
+# without them, so both the OpenSSL and fallback paths must work.
+for headers in yes no; do
+  {
+    if [[ "$headers" == yes ]]; then
+      printf '%s\n' '#define SHA_LBLOCK 16' '#define SHA_CBLOCK (SHA_LBLOCK*4)' \
+        '#define MD5_CBLOCK (16*4)' '#define MD5_LBLOCK 16' \
+        '#define MD5_DIGEST_LENGTH 16' '#define SHA_DIGEST_LENGTH 20'
+    fi
+    printf '#include "%s/sticky/ngx_http_sticky_misc.c"\n' "$test_root"
+    printf '%s\n' '_Static_assert(SHA_CBLOCK == 64 && MD5_CBLOCK == 64 && MD5_LBLOCK == 16 && SHA_DIGEST_LENGTH == 20 && MD5_DIGEST_LENGTH == 16, "digest constants changed");'
+  } > "$test_root/constants-test.c"
+  cc -Wall -Wextra -Werror -fsyntax-only "$test_root/constants-test.c"
+done
+if (patch_osp_sticky_module "$test_root/missing") > "$OSPLOG" 2>&1; then
+  echo 'FAIL: missing sticky source was ignored'; exit 1
+fi
+
 # Supply valid archives with arbitrary upstream top-level directory names.
 download_source() {
   local destination="$2"
@@ -20,6 +46,9 @@ download_source() {
     chmod +x fixture/arbitrary-name/configure
   else
     touch fixture/arbitrary-name/config
+  fi
+  if [[ "$destination" == sticky.tar.gz ]]; then
+    cp "$test_root/original-constants.c" fixture/arbitrary-name/ngx_http_sticky_misc.c
   fi
   tar -czf "$destination" -C fixture arbitrary-name
   rm -rf fixture
@@ -74,4 +103,4 @@ printf '#!/bin/bash\nif [[ "$1" == -c ]]; then echo "%s"; fi\n' "$python" > "$te
 touch "$test_root/venv/current-marker"
 prepare_osp_venv "$test_root/venv"
 [[ -f "$test_root/venv/current-marker" ]]
-echo 'PASS: Nginx extraction, failure handling, cleanup, and venv migration'
+echo 'PASS: sticky OpenSSL guards (-Werror), Nginx extraction, failure handling, cleanup, and venv migration'

@@ -54,6 +54,14 @@ download_source() {
   tar -tzf "$destination" >/dev/null || osp_die "Invalid source archive: $url"
 }
 
+patch_osp_sticky_module() {
+  local source="$1/ngx_http_sticky_misc.c"
+  # This pinned fork defines OpenSSL constants unconditionally. Preserve the
+  # platform's definitions and provide fallbacks only when they are absent.
+  grep -Eq '^#define SHA_CBLOCK[[:space:]]+64$' "$source" || osp_die "Unexpected sticky-module source; cannot apply OpenSSL compatibility fix"
+  sed -i -E '/^#define (MD5_CBLOCK|MD5_LBLOCK|MD5_DIGEST_LENGTH|SHA_CBLOCK|SHA_DIGEST_LENGTH)[[:space:]]/s/^#define ([A-Z0-9_]+)(.*)$/#ifndef \1\n#define \1\2\n#endif/' "$source" || osp_die "Could not patch sticky-module OpenSSL constants"
+}
+
 build_osp_nginx() (
   # Private workspace prevents stale archives and wget's .1 suffixes on retries.
   local work
@@ -70,6 +78,7 @@ build_osp_nginx() (
     tar -xzf "$component.tar.gz" -C "$component" --strip-components=1 || osp_die "Could not extract $component"
   done
   [[ -f flv/config && -f sticky/config ]] || osp_die "Nginx module config is missing"
+  patch_osp_sticky_module "$work/sticky"
   cd nginx || osp_die "Nginx source is missing"
   ./configure --with-http_ssl_module --with-http_v2_module \
     --with-http_auth_request_module --with-http_stub_status_module \

@@ -43,6 +43,10 @@ security audit of OSP's old dependency pins.
 - zlib uses its versioned `fossils` URL instead of the moving release directory.
 - The unavailable Bitbucket sticky-module archive is replaced by the Refinitiv
   GitHub fork, pinned to commit `6fe17af5a07aa6782d0080d4255b0f4a9de18125`.
+- Before configuring Nginx, the installer guards the sticky fork's MD5/SHA
+  fallback constants with `#ifndef`. This fixes the `SHA_CBLOCK` redefinition
+  seen with Ubuntu's OpenSSL headers without disabling `-Werror`. A missing or
+  unexpected source file stops the build rather than silently skipping the fix.
 - Each build uses a private temporary directory and extracts archives into
   predictable names, independent of upstream directory names.
 - Download, extraction, configuration, and compilation failures stop the install
@@ -60,7 +64,9 @@ bash -n osp-config.sh setup/installer-runtime.sh tests/installer-runtime.sh
 bash tests/installer-runtime.sh
 ```
 
-Tests cover archive layout independence, configure/compile/download failures,
+Tests compile the guarded digest constants with `-Werror`, both with existing
+header-style definitions and without them. They also cover archive layout
+independence, configure/compile/download failures,
 workspace cleanup, and venv migration/reuse. The core requirements were also
 installed in a disposable Python 3.10.19 environment, `pip check` passed, and
 `flask_limiter`, `psycopg2`, `gevent`, and `aiohttp` imported successfully.
